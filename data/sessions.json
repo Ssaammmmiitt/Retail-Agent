@@ -53,6 +53,76 @@
         "user": "058b3181-e666-47ff-9cea-81882cbfcae4",
         "cost_usd": 0.0,
         "created_at": "2026-12-11T05:31:32+00:00",
-        "updated_at": "2026-12-11T05:31:32+00:00"
+        "updated_at": "2026-12-14T01:59:29+00:00"
+    },
+    "65360eb1-cb43-48ff-953f-4725ffb8cee4": {
+        "session_id": "7b647790-f019-4709-9036-e17d7fae4d1a",
+        "user": "058b3181-e666-47ff-9cea-81882cbfcae4",
+        "cost_usd": 1.651285,
+        "created_at": "2026-12-14T06:17:36+00:00",
+        "updated_at": "2026-12-14T06:20:08+00:00"
+    },
+    "9fb2712b-4b50-4ffa-b95e-62555eb92225": {
+        "session_id": "672dba98-69d2-4b42-b69f-db0b4eeda45d",
+        "user": "d7e38798-0bfc-4e83-8d3b-474abfe902a7",
+        "cost_usd": 0.256954,
+        "created_at": "2026-12-14T06:41:51+00:00",
+        "updated_at": "2026-12-14T06:41:59+00:00"
+    },
+    "a3e646dc-9f37-4e42-b149-e1eab971ff11": {
+        "session_id": "6bc94750-db31-4cb4-80f9-81ae7bbc9a87",
+        "user": "owner-a",
+        "cost_usd": 0.17437,
+        "created_at": "2026-12-14T06:53:50+00:00",
+        "updated_at": "2026-12-14T06:53:56+00:00"
+    },
+    "9cfba708-27bf-4671-94bc-87740a05b2cf": {
+        "session_id": "c74d38e5-6062-42b5-be2b-2ff62546a550",
+        "user": "chart-check",
+        "cost_usd": 0.062188,
+        "created_at": "2026-12-14T06:54:28+00:00",
+        "updated_at": "2026-12-14T06:54:35+00:00"
+    },
+    "8361356b-6ac0-43af-9b8d-3d2582626690": {
+        "session_id": "cfce4159-5420-48c4-97d3-ae4d81a48702",
+        "user": "chart-check",
+        "cost_usd": 0.049651,
+        "created_at": "2026-12-14T06:54:51+00:00",
+        "updated_at": "2026-12-14T06:54:56+00:00"
+    },
+    "6dfe44a5-53d5-4b7d-8ff5-c0ff3444fc9b": {
+        "session_id": "ec837237-9626-4029-bb66-34705d338bab",
+        "user": "smoke",
+        "cost_usd": 0.01556,
+        "created_at": "2026-12-14T06:55:07+00:00",
+        "updated_at": "2026-12-14T06:55:13+00:00"
+    },
+    "7c4110b7-bf2d-473e-9756-3196de1268a6": {
+        "session_id": "822846c2-51dd-4146-a045-660939d63aea",
+        "user": "smoke",
+        "cost_usd": 0.011131,
+        "created_at": "2026-12-14T06:55:25+00:00",
+        "updated_at": "2026-12-14T06:55:29+00:00"
+    },
+    "5de704c3-b98e-4362-b084-938a9e2acf8f": {
+        "session_id": "0f86b1d3-d872-42c6-b5ab-2d99715e0671",
+        "user": "smoke",
+        "cost_usd": 0.058527,
+        "created_at": "2026-12-14T06:55:40+00:00",
+        "updated_at": "2026-12-14T06:55:48+00:00"
+    },
+    "860b1c4e-9aac-44f2-bd01-ef9bfe7f6a6c": {
+        "session_id": "eda4db2c-06ff-4a52-91bd-4595eb1ae4e0",
+        "user": "058b3181-e666-47ff-9cea-81882cbfcae4",
+        "cost_usd": 0.031475,
+        "created_at": "2026-12-14T06:57:11+00:00",
+        "updated_at": "2026-12-14T06:57:26+00:00"
+    },
+    "eec174de-38bc-4bfe-8972-51b7471b0f3a": {
+        "session_id": "5a47ec5b-5259-44d4-a3ba-745d9e4e912e",
+        "user": "058b3181-e666-47ff-9cea-81882cbfcae4",
+        "cost_usd": 1.879516,
+        "created_at": "2026-12-14T07:51:39+00:00",
+        "updated_at": "2026-12-14T08:15:50+00:00"
     }
 }

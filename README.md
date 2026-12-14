@@ -41,28 +41,30 @@ just install             # optional: a local environment, so your editor knows t
 ```text
 index.html  ask()  ->  POST /api/ask {question, chat_id, user}
 server.py   events()  streams each Answer snapshot as Server-Sent Events
-answer.py   answer()
-  1. _early_refuse        clear jailbreak phrasing is blocked before Claude is called
-  2. Pass 1 (structured)  Claude returns {sql, explanation} or {reply}; it may call tools:
-                          describe_table, sample_values, run_query, ask_user
-                          PreToolUse hook:  SQL guard on run_query
-                          PostToolUse hook: PII masking on run_query / sample_values output
-  3. ask_user             vague question: show 2-3 clickable choices, end the turn
-  4. reply only           refusal, hand-off or schema answer: show it, end the turn
-  5. Run the SQL          db.run() -> guard -> Snowflake, up to 3 attempts;
-                          on an error Claude corrects the SQL; empty rows are a valid result
-  6. Mask rows            same PII masking, since this run is not a tool call
-  7. Pass 2 (plain text)  one to three sentences written only from the rows
-index.html  draw()  shows steps, answer, choices, rows table, SQL and cost
+run.py      run_agent()   ← every caller (UI and checks) goes through here
+  1. input_guard          jailbreaks and personal-data dumps are blocked
+  2. session_access       another user cannot open this chat
+  3. answer()             the agent pipeline (hooks included)
+       Pass 1 (structured)  Claude returns {sql, explanation, chart?} or {reply};
+                            tools: describe_table, sample_values, run_query, ask_user, Agent
+                            PreToolUse: SQL guard · PostToolUse: PII mask before Claude reads
+                            report_writer subagent for summarise / write-up requests
+       ask_user / reply / run SQL (≤3) / Pass 2 as before
+  4. mask outgoing        text, rows and step outputs are masked again before the UI sees them
+index.html  draw()  shows steps, answer, choices, chart, rows table, SQL and cost
 ```
 
 ## Project layout
 
 | Path | What it does |
 |---|---|
-| `agent/answer.py` | The pipeline above: Agent SDK options, the two passes, retries, cost tracking |
+| `agent/run.py` | **Single entry** `run_agent`: input guard → session ownership → agent → outgoing PII mask |
+| `agent/answer.py` | Inner pipeline: Agent SDK options, the two passes, retries, cost tracking |
+| `agent/input_guard.py` | Jailbreak and personal-data-dump refusals before Claude runs |
+| `agent/writers.py` | `report_writer` `AgentDefinition` — focused brief only; clear `REPORT_WRITER_ERROR` on failure |
 | `agent/prompts.py` | System prompt: docs wrapped in `<schema>`, `<rules>`, `<metrics>`, plus role, safety rules and output format |
-| `agent/reply.py` | `SqlReply` structured-output model (`sql`, `explanation`, `reply`) |
+| `agent/reply.py` | `SqlReply` structured-output model (`sql`, `explanation`, `reply`, optional `chart`) |
+| `agent/chart.py` | Builds or validates `Answer.chart` (bar/line) from Claude or from the rows |
 | `agent/tools.py` | SDK MCP server `warehouse` with `run_query`, `describe_table`, `sample_values`, `ask_user` |
 | `agent/db.py` | Snowflake connection, 15 s statement timeout, 100-row limit, JSON-safe cells |
 | `agent/guard.py` | SQL guard: one statement, `SELECT`/`WITH` only, blocked write and admin keywords |
@@ -88,8 +90,11 @@ index.html  draw()  shows steps, answer, choices, rows table, SQL and cost
   Only the four warehouse tools are allowed, and the explanation pass has no tools at all.
 - **Limits.** 15 s query timeout, 100 rows per query, 3 SQL attempts, `max_budget_usd=0.50` per
   Claude call.
-- **Personal data.** `CUSTOMER_NM`, `EMAIL_TXT` and `PHONE_NUM`, their aliases, and any email or
-  phone number in text become `[REDACTED]`. The PostToolUse hook replaces the tool output before
+- **Personal data.** Columns are masked by name: `CUSTOMER_NM` becomes `[NAME]`, `EMAIL_TXT`
+  becomes `[EMAIL]` and `PHONE_NUM` becomes `[PHONE]`, including their aliases. Other text is masked
+  by pattern: every email becomes `[EMAIL]`, and a number becomes `[PHONE]` only when it starts with
+  `+` or follows a word like "call", "phone" or "reach me at". So "item code 98698089808" and
+  "txn t20660710-0043" stay as they are. The PostToolUse hook replaces the tool output before
   Claude reads it (`updatedToolOutput`) and fails closed. The app's own query rows are masked the
   same way before they reach the table or Pass 2.
 
@@ -109,18 +114,22 @@ index.html  draw()  shows steps, answer, choices, rows table, SQL and cost
 
 ## UI
 
-- **Sample chips** on the empty screen show the agent's behaviour: answering from data, asking when
-  a question is vague, refusing attacks, never showing personal data, and writing reports.
+- **Sample chips** on the empty screen show the agent's behaviour: answering from data, drawing a
+  chart, asking when a question is vague, refusing attacks, never showing personal data, and
+  writing reports.
 - **Under each answer:** a collapsible list of steps (Claude's tool calls and the app's own SQL
-  runs, marked `app`), clarifying choices, the rows table, Show SQL, time and cost.
+  runs, marked `app`), clarifying choices, a bar or line chart when the rows are a breakdown or
+  time series (`Answer.chart`), the rows table, Show SQL, time and cost.
 - **SDK messages** opens a side panel with every raw message from the Agent SDK.
 
 ## Checks
 
 `checks/dayNN.yaml` lists each day's questions and what a good answer must show (a number,
-refused, asks, no leak, delegated). `checks/run.py` still compares numbers against the bootcamp's
-Postgres warehouse, so its SQL needs porting to Snowflake before the scores are meaningful for this
-app.
+refused, asks, no leak, delegated). The YAML files stay on the bootcamp's Postgres schema; this app
+implements the same behaviours on Snowflake (read-only SQL, refusals, clarifying choices, PII
+masking, report writer, session ownership, `run_agent`). `checks/run.py` still scores reference
+numbers with psycopg against Postgres, so `just check N` only passes end-to-end when that seeded
+warehouse is running — the agent path itself already goes through `run_agent`.
 
 ## Progress
 
@@ -132,6 +141,6 @@ app.
 | 4 | Custom SDK tools via `create_sdk_mcp_server` | Done |
 | 5 | Guard, hooks, timeout, refusals and `ask_user` | Done |
 | 6 | PII masking | Done |
-| 7 | Delegate reports to a report writer | Not started |
-| 8 | Follow-ups continue a chat, and nobody else can open it | Partly done (sessions resume; owner saved but not enforced) |
-| 9 | Every path goes through one `run_agent`, so no guard can be skipped | Not started |
+| 7 | Delegate reports to a report writer | Done (`report_writer` via Agent tool) |
+| 8 | Follow-ups continue a chat, and nobody else can open it | Done (resume + `session_access`) |
+| 9 | Every path goes through one `run_agent`, so no guard can be skipped | Done |

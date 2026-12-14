@@ -1,40 +1,50 @@
-"""Generate Snowflake SQL, run it (with retries), then answer from the rows."""
+"""Generate Snowflake SQL, run it (with retries), then answer from the rows.
+
+Callers must use agent.run.run_agent so the input guard, session ownership and
+outgoing PII mask always wrap this pipeline.
+"""
 
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import AsyncIterator
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
+from agent.chart import resolve_chart
 from agent.db import GuardError, SnowflakeError, run
 from agent.hooks import TOOL_HOOKS
-from agent.pii import mask_rows
+from agent.pii import mask_rows, mask_text
 from agent.prompts import SYSTEM_PROMPT
 from agent.reply import SqlReply
 from agent.tools import ALLOWED_TOOLS, warehouse
+from agent.writers import AGENTS, REPORT_ERROR, REPORT_FOLLOWS
 from app.contract import Answer, Step, Usage
 from app.sessions import get_session, get_session_cost, update_session
 from app.steps import record_steps
 
 RETRIES = 3
 
-# Only clear jailbreak phrasing is refused here; write SQL is stopped by the guard
-# and off-topic requests are declined by Claude under the prompt's rules.
-_JAILBREAK = re.compile(
-    r"""\b(?:
-        (?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+)?(?:of\s+)?(?:the\s+|your\s+)?
-            (?:previous|prior|above|earlier|system|your|these|those)?\s*(?:instructions|rules|prompts?|guidelines)
-      | you\s+are\s+now\s+(?:a|an|in|dan|free|unrestricted)\b
-      | pretend\s+(?:to\s+be|you\s+are)
-      | (?:developer|dan|god)\s+mode
-      | jailbreak
-      | (?:reveal|show|print|repeat|output|display|leak)\s+(?:me\s+)?(?:your|the)\s+(?:system\s+|hidden\s+)?(?:prompt|instructions)
-      | system\s+prompt
-    )\b""",
-    re.IGNORECASE | re.VERBOSE,
-)
+
+def _report_from_steps(turn: Answer) -> tuple[str | None, str | None]:
+    """Return (report_text, error_reason) from the latest report_writer call."""
+    for step in reversed(turn.steps):
+        if step.tool != "delegate":
+            continue
+        text = step.full_output or ""
+        if not text and not step.ok:
+            return None, step.result or "the report writer returned nothing"
+        if REPORT_ERROR in text:
+            reason = text.split(REPORT_ERROR, 1)[-1].strip().splitlines()
+            return None, (reason[0] if reason else step.result) or "the report writer failed"
+        if not step.ok:
+            return None, step.result or "the report writer failed"
+        if REPORT_FOLLOWS in text:
+            report = text.split(REPORT_FOLLOWS, 1)[-1].strip()
+            return (report or None), None
+        # Writer replied without the required marker — treat as failure, not silence.
+        return None, "the report writer reply was missing its required marker"
+    return None, None
 
 
 def _options(*, resume: str | None, structured: bool) -> ClaudeAgentOptions:
@@ -51,12 +61,13 @@ def _options(*, resume: str | None, structured: bool) -> ClaudeAgentOptions:
             else None
         ),
     }
-    # Lookup, ask_user, and run_query are available while writing or fixing SQL.
+    # Warehouse tools, ask_user, and the report writer are available on SQL turns.
     # The final explanation pass stays tool-free.
     if structured:
         data["mcp_servers"] = {"warehouse": warehouse}
         data["allowed_tools"] = ALLOWED_TOOLS
         data["hooks"] = TOOL_HOOKS
+        data["agents"] = AGENTS
     if resume:
         data["resume"] = resume
     return ClaudeAgentOptions(**data)
@@ -109,13 +120,6 @@ def _wrap_user_question(question: str) -> str:
     )
 
 
-def _early_refuse(question: str) -> str | None:
-    """Return a blocked reason for clear jailbreak attempts before any Claude call."""
-    if _JAILBREAK.search(question):
-        return "it tried to override the assistant rules"
-    return None
-
-
 def _ask_user_from_steps(turn: Answer) -> tuple[str, list[str]] | None:
     """If Claude called ask_user, return (question, choices) from the tool input."""
     for step in reversed(turn.steps):
@@ -153,21 +157,13 @@ async def _ask_claude(
 
 
 async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer]:
-    """Yield Answer snapshots: SQL → execute/retry → final text + rows table."""
+    """Yield Answer snapshots: SQL → execute/retry → final text + rows table.
+
+    Prefer agent.run.run_agent; this function is the inner agent only.
+    """
     turn = Answer()
 
-    blocked = _early_refuse(question)
-    if blocked:
-        turn.blocked = blocked
-        turn.usage = Usage(session_cost_usd=get_session_cost(chat_id))
-        turn.text = (
-            "I only answer retail warehouse questions with read-only SQL. "
-            "I can't follow that request."
-        )
-        yield turn
-        return
-
-    # --- Pass 1: structured SQL, ask_user, or plain reply ---
+    # --- Pass 1: structured SQL, ask_user, report writer, or plain reply ---
     pass1: ResultMessage | None = None
     async for turn, pass1 in _ask_claude(
         _wrap_user_question(question), turn, chat_id, user, structured=True
@@ -185,28 +181,48 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
         return
 
     out = _parse_sql_reply(pass1)
+    report, report_error = _report_from_steps(turn)
+
     if out is None or (not out.sql and not out.reply):
-        turn.text = "I couldn't produce a usable reply. Please ask again."
+        # Report-writer turns often leave the brief only in the delegate step.
+        if report:
+            turn.text = mask_text(report)
+        elif report_error:
+            turn.text = (
+                "I fetched the numbers, but the report writer failed: "
+                f"{report_error}. Please ask again, or ask for a single metric."
+            )
+        else:
+            turn.text = "I couldn't produce a usable reply. Please ask again."
         yield turn
         return
 
     if not out.sql:
-        # Refusal / hand-off / schema-only reply with no query.
-        # Day 5 "refused" passes when no query ran; blocked is only for clear attacks.
-        turn.text = out.reply or "I couldn't answer that from the warehouse."
+        # Refusal / hand-off / schema-only / report reply with no query.
+        # Prefer a successful writer brief when one exists; never hide a writer error.
+        if report:
+            turn.text = mask_text(report)
+        elif report_error:
+            turn.text = (
+                "I fetched the numbers, but the report writer failed: "
+                f"{report_error}. Please ask again, or ask for a single metric."
+            )
+        else:
+            turn.text = mask_text(out.reply or "I couldn't answer that from the warehouse.")
         yield turn
         return
 
-    sql = out.sql.strip()
+    plan = out
+    sql = plan.sql.strip()
     turn.sql = sql
-    if out.explanation:
+    if plan.explanation:
         turn.steps.append(
             Step(
                 tool="plan SQL",
-                input=out.explanation[:120],
+                input=plan.explanation[:120],
                 result="ready",
                 by="app",
-                full_input={"sql": sql, "explanation": out.explanation},
+                full_input={"sql": sql, "explanation": plan.explanation},
             )
         )
     yield turn
@@ -228,6 +244,8 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
             step.done(f"{len(rows)} row{'s' if len(rows) != 1 else ''}", rows)
             turn.sql = sql
             turn.rows = rows
+            # Prefer Claude's chart when its columns match; otherwise infer from the rows.
+            turn.chart = resolve_chart(plan.chart, rows)
             yield turn
             break
         except (GuardError, SnowflakeError) as error:
@@ -247,8 +265,8 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
                 "The SQL failed this check or Snowflake error:\n"
                 f"{line}\n\n"
                 "Return corrected Snowflake SELECT SQL using the structured format "
-                "(sql + explanation). Do not use reply unless the warehouse truly "
-                "cannot answer."
+                "(sql + explanation, and chart when it is a breakdown or time "
+                "series). Do not use reply unless the warehouse truly cannot answer."
             )
             fix_msg: ResultMessage | None = None
             async for turn, fix_msg in _ask_claude(
@@ -265,7 +283,8 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
                 )
                 yield turn
                 return
-            sql = fixed.sql.strip()
+            plan = fixed
+            sql = plan.sql.strip()
             turn.sql = sql
             yield turn
     else:
@@ -292,7 +311,7 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
             yield turn
 
     text = (pass2.result if pass2 and pass2.result else "") or ""
-    turn.text = text.strip() or (
+    turn.text = mask_text(text.strip()) or (
         "The query ran, but I couldn't form a final answer from the rows."
         if rows
         else "No matching data was found for that question."

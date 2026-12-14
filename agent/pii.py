@@ -1,4 +1,4 @@
-"""Mask personal data (names, emails, phones) in rows and tool output text."""
+"""Mask personal data: PII columns by name, emails and phone numbers in text by pattern."""
 
 from __future__ import annotations
 
@@ -6,22 +6,29 @@ import json
 import re
 from typing import Any
 
+NAME_MASK, EMAIL_MASK, PHONE_MASK = "[NAME]", "[EMAIL]", "[PHONE]"
 MASK = "[REDACTED]"
 
-# DIM_CUSTOMER columns marked PII in docs/schema.md.
-PII_COLUMNS = frozenset({"CUSTOMER_NM", "EMAIL_TXT", "PHONE_NUM"})
+# DIM_CUSTOMER columns marked PII in docs/schema.md, and the mask each one gets.
+PII_COLUMNS = {"CUSTOMER_NM": NAME_MASK, "EMAIL_TXT": EMAIL_MASK, "PHONE_NUM": PHONE_MASK}
 
 # Aliases Claude might give those columns, e.g. SELECT CUSTOMER_NM AS full_name.
-_PII_KEY = re.compile(
-    r"^(?:customer_nm|email_txt|phone_num|(?:customer_|full_|first_|last_)?name|"
-    r".*e_?mail.*|.*phone.*|.*mobile.*)$",
+_NAME_KEY = re.compile(r"^(?:customer_|full_|first_|last_)?name$", re.IGNORECASE)
+_EMAIL_KEY = re.compile(r"e_?mail", re.IGNORECASE)
+_PHONE_KEY = re.compile(r"phone|mobile|contact_n", re.IGNORECASE)
+# Keys that stay readable even when the SQL touched a PII column.
+_SAFE_KEY = re.compile(r"(?:_ID|_KY|_DT|_TYPE|_FLG)$", re.IGNORECASE)
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# A digit run that is not glued to a letter, digit or hyphen, so "t20660710-0043" never matches.
+_NUMBER = re.compile(r"(?<![\w-])(\+?\(?\d[\d\s().-]{5,}\d)(?![\w-])")
+# Only a number right after one of these words (or starting with +) counts as a phone,
+# so "item code 98698089808" stays as it is.
+_PHONE_CUE = re.compile(
+    r"\b(?:call|phone|ph|mobile|mob|cell|tel|telephone|contact|reach|whatsapp|sms|text|dial)"
+    r"\b(?:\s+(?:me|us|him|her|them|at|on|no|number|is|:))*[\s:.#-]*$",
     re.IGNORECASE,
 )
-# Keys that stay readable even when the SQL touched a PII column.
-_SAFE_KEY = re.compile(r"(?:_ID|_KY|_DT|_TYPE|_FLG)$|^CUSTOMER_TYPE$", re.IGNORECASE)
-
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 _PII_IN_SQL = re.compile(r"\b(?:" + "|".join(PII_COLUMNS) + r")\b", re.IGNORECASE)
 
 
@@ -29,39 +36,56 @@ def touches_pii(sql: str) -> bool:
     return bool(_PII_IN_SQL.search(sql or ""))
 
 
-def _mask_phone(match: re.Match[str]) -> str:
-    text = match.group(0)
-    return MASK if sum(c.isdigit() for c in text) >= 9 else text
+def _mask_number(match: re.Match[str]) -> str:
+    number = match.group(1)
+    digits = sum(c.isdigit() for c in number)
+    before = match.string[max(0, match.start() - 40) : match.start()]
+    is_phone = 7 <= digits <= 15 and (number.startswith("+") or _PHONE_CUE.search(before))
+    return PHONE_MASK if is_phone else number
 
 
 def mask_text(text: str) -> str:
-    """Mask emails and phone-like numbers inside free text."""
-    return _PHONE.sub(_mask_phone, _EMAIL.sub(MASK, text))
+    """Mask emails anywhere, and numbers that read as phone numbers."""
+    return _NUMBER.sub(_mask_number, _EMAIL.sub(EMAIL_MASK, text))
 
 
-def _mask_value(value: Any) -> Any:
-    return mask_text(value) if isinstance(value, str) else value
+def column_mask(key: str) -> str | None:
+    """The mask for a PII column or a recognisable alias of one, else None."""
+    key = str(key)
+    if key.upper() in PII_COLUMNS:
+        return PII_COLUMNS[key.upper()]
+    if _EMAIL_KEY.search(key):
+        return EMAIL_MASK
+    if _PHONE_KEY.search(key):
+        return PHONE_MASK
+    if _NAME_KEY.match(key):
+        return NAME_MASK
+    return None
 
 
 def mask_rows(rows: list[dict], sql: str = "") -> list[dict]:
     """Return a masked copy of query rows.
 
-    PII columns and their aliases are always masked. When the SQL reads a PII
-    column under an unknown alias, every string except id/type/date columns is masked.
+    PII columns and their aliases are masked by name; other text is masked by pattern.
+    When the SQL reads a PII column under an unknown alias, every string except
+    id/type/date columns is masked too.
     """
     strict = touches_pii(sql)
     masked = []
     for row in rows:
         clean = {}
         for key, value in row.items():
+            mask = column_mask(key)
             if value is None:
                 clean[key] = None
-            elif str(key).upper() in PII_COLUMNS or _PII_KEY.match(str(key)):
-                clean[key] = MASK
+            elif mask:
+                clean[key] = mask
             elif strict and isinstance(value, str) and not _SAFE_KEY.search(str(key)):
                 clean[key] = MASK
+            elif isinstance(value, str):
+                clean[key] = mask_text(value)
             else:
-                clean[key] = _mask_value(value)
+                clean[key] = value
         masked.append(clean)
     return masked
 
@@ -70,10 +94,10 @@ def mask_tool_text(text: str, tool: str, tool_input: dict) -> str:
     """Mask one tool's text output: a summary line, then JSON rows or one value per line."""
     summary, _, body = text.partition("\n")
     if tool == "sample_values":
-        column = str(tool_input.get("column") or "").upper()
-        if column in PII_COLUMNS or _PII_KEY.match(column):
-            values = [line for line in body.splitlines() if line.strip()]
-            return f"{summary}\n" + "\n".join(MASK for _ in values) if values else text
+        mask = column_mask(str(tool_input.get("column") or ""))
+        values = [line for line in body.splitlines() if line.strip()]
+        if mask and values:
+            return f"{summary}\n" + "\n".join(mask for _ in values)
         return mask_text(text)
     try:
         rows = json.loads(body)

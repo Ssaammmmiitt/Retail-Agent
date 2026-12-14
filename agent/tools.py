@@ -224,10 +224,10 @@ warehouse = create_sdk_mcp_server(
     tools=[run_query, describe_table, sample_values, ask_user],
 )
 
-# Built-in tools stay off. Allow the MCP name and the short name so either form can run.
+# Built-in tools stay off except Agent (report writer). Allow MCP short and full names.
 _TOOL_DEFS = (run_query, describe_table, sample_values, ask_user)
 ALLOWED_TOOLS = [
     name
     for tool_def in _TOOL_DEFS
     for name in (tool_def.name, f"mcp__{SERVER_NAME}__{tool_def.name}")
-]
+] + ["Agent"]

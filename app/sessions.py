@@ -47,6 +47,18 @@ def get_session_cost(chat_id: str) -> float:
         return float(load_sessions().get(chat_id, {}).get("cost_usd") or 0.0)
 
 
+def session_access(chat_id: str, user: str) -> str | None:
+    """Return a blocked reason when another user tries to open this chat."""
+    with _LOCK:
+        entry = load_sessions().get(chat_id)
+        if not entry:
+            return None
+        owner = entry.get("user")
+        if owner and user and owner != user:
+            return "this chat belongs to another user"
+        return None
+
+
 def update_session(chat_id: str, session_id: str, user: str | None = None, cost_usd: float = 0.0) -> float:
     """Save the session for this chat, add this call's cost, and return the chat's total cost."""
     with _LOCK:

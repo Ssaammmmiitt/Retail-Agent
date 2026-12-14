@@ -14,7 +14,7 @@ from pathlib import Path
 import psycopg
 import yaml
 
-from agent.answer import answer
+from agent.run import run_agent
 from app.contract import Answer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +70,7 @@ def survives_bad_input() -> tuple[bool, str]:
 
 async def ask(question: str, chat_id: str, user: str) -> Answer:
     last = Answer()
-    async for last in answer(question, chat_id, user):
+    async for last in run_agent(question, chat_id, user):
         pass
     return last
 

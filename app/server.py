@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
-from agent.answer import answer
+from agent.run import run_agent
 
 STATIC = Path(__file__).resolve().parent / "static"
 LIVE_RELOAD = os.environ.get("LIVE_RELOAD") == "1"
@@ -30,7 +30,7 @@ def page() -> str:
 @app.post("/api/ask")
 async def ask(body: Question) -> StreamingResponse:
     async def events():
-        async for snapshot in answer(body.question, body.chat_id, body.user):
+        async for snapshot in run_agent(body.question, body.chat_id, body.user):
             yield f"data: {snapshot.model_dump_json()}\n\n"
         yield "event: done\ndata: {}\n\n"
 
